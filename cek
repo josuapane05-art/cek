@@ -1,0 +1,355 @@
+import React, { useState, useEffect } from 'react';
+import { UserPlus, LogOut, Trash2, Search, Users, Clock, CheckCircle, ShieldCheck, Download, Plus, X, FileText } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, query, onSnapshot, setDoc, doc, deleteDoc, updateDoc } from 'firebase/firestore';
+
+// Initialize Firebase (Cloud Storage Auto-backup)
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+const App = () => {
+  const [visitors, setVisitors] = useState([]);
+  const [name, setName] = useState('');
+  const [badgeNumber, setBadgeNumber] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterStatus, setFilterStatus] = useState('Semua');
+  const [user, setUser] = useState(null);
+  const [isFormOpen, setIsFormOpen] = useState(false); // State untuk form modal bawah
+
+  // 1. Setup Auth
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Auth error:", error);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Real-time sync with Cloud Database
+  useEffect(() => {
+    if (!user) return;
+    const visitorsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'visitors');
+    const q = query(visitorsRef);
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const visitorsData = [];
+      snapshot.forEach((doc) => {
+        visitorsData.push({ id: doc.id, ...doc.data() });
+      });
+      // Sort terbaru di atas
+      visitorsData.sort((a, b) => b.timestamp - a.timestamp);
+      setVisitors(visitorsData);
+    }, (error) => console.error("Firestore error:", error));
+    
+    return () => unsubscribe();
+  }, [user]);
+
+  const handleAddVisitor = async (e) => {
+    e.preventDefault();
+    if (!badgeNumber || !user) return; 
+
+    const timestamp = Date.now();
+    const visitorId = timestamp.toString();
+    const newVisitor = {
+      name: name.trim() !== '' ? name : `Tamu (${badgeNumber})`,
+      badgeNumber,
+      checkInTime: new Date().toLocaleString('id-ID', { 
+        hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short', year: 'numeric'
+      }),
+      checkOutTime: null,
+      status: 'Masih Berkunjung',
+      timestamp: timestamp
+    };
+
+    try {
+      await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'visitors', visitorId), newVisitor);
+      setName('');
+      setBadgeNumber('');
+      setIsFormOpen(false); // Tutup form setelah sukses
+    } catch (error) {
+      console.error("Error adding document: ", error);
+    }
+  };
+
+  const handleCheckOut = async (id) => {
+    if (!user) return;
+    try {
+      const visitorRef = doc(db, 'artifacts', appId, 'users', user.uid, 'visitors', id.toString());
+      await updateDoc(visitorRef, {
+        status: 'Sudah Pulang',
+        checkOutTime: new Date().toLocaleString('id-ID', { 
+          hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short', year: 'numeric'
+        })
+      });
+    } catch (error) {
+      console.error("Error updating document: ", error);
+    }
+  };
+
+  const handleDelete = async (id) => {
+    if (!user) return;
+    if (window.confirm('Hapus data pengunjung ini?')) {
+      try {
+        await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'visitors', id.toString()));
+      } catch (error) {
+        console.error("Error deleting document: ", error);
+      }
+    }
+  };
+
+  const handleExportCSV = () => {
+    const headers = "Nama,Nomor Bet/ID,Status,Waktu Masuk,Waktu Keluar\n";
+    const csvData = visitors.map(v => 
+      `"${v.name}","${v.badgeNumber}","${v.status}","${v.checkInTime}","${v.checkOutTime || '-'}"`
+    ).join("\n");
+    
+    const blob = new Blob([headers + csvData], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `Data_Pengunjung_${new Date().toLocaleDateString('id-ID')}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const filteredVisitors = visitors.filter(v => {
+    const matchesSearch = v.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+                         v.badgeNumber.includes(searchTerm);
+    const matchesFilter = filterStatus === 'Semua' || v.status === filterStatus;
+    return matchesSearch && matchesFilter;
+  });
+
+  const activeVisitors = visitors.filter(v => v.status === 'Masih Berkunjung').length;
+
+  return (
+    <div className="bg-slate-200 min-h-screen flex justify-center font-sans text-slate-800">
+      {/* Container Berbentuk Layar HP */}
+      <div className="bg-slate-50 w-full max-w-md min-h-screen relative shadow-2xl overflow-hidden flex flex-col pb-20">
+        
+        {/* App Header */}
+        <div className="bg-blue-600 text-white px-5 py-6 rounded-b-3xl shadow-lg relative z-10">
+          <div className="flex justify-between items-start mb-6">
+            <div>
+              <h1 className="text-2xl font-bold flex items-center gap-2">
+                <ShieldCheck className="w-7 h-7" />
+                VisitorGuard
+              </h1>
+              <p className="text-blue-100 text-sm opacity-90 mt-1">Sistem Pendataan Real-time</p>
+            </div>
+            <button onClick={handleExportCSV} className="bg-blue-500/50 hover:bg-blue-500 p-2 rounded-full transition-colors" title="Download Excel">
+              <Download className="w-5 h-5 text-white" />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between bg-white/10 p-4 rounded-2xl backdrop-blur-sm border border-white/20">
+            <div className="flex items-center gap-3">
+              <div className="bg-white/20 p-2 rounded-xl">
+                <Users className="w-6 h-6 text-white" />
+              </div>
+              <div>
+                <p className="text-blue-100 text-xs uppercase font-semibold tracking-wider">Di Dalam Area</p>
+                <p className="text-2xl font-bold">{activeVisitors} <span className="text-sm font-normal opacity-80">Orang</span></p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Search & Filter */}
+        <div className="px-5 py-4 space-y-3 z-0">
+          <div className="relative">
+            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-5 h-5" />
+            <input
+              type="text"
+              placeholder="Cari pengunjung..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-11 pr-4 py-3 bg-white border border-slate-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none text-sm shadow-sm"
+            />
+          </div>
+          <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
+            {['Semua', 'Masih Berkunjung', 'Sudah Pulang'].map((status) => (
+              <button
+                key={status}
+                onClick={() => setFilterStatus(status)}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors ${
+                  filterStatus === status 
+                    ? 'bg-slate-800 text-white shadow-md' 
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* List Pengunjung */}
+        <div className="flex-1 px-5 overflow-y-auto space-y-4 pb-10">
+          {filteredVisitors.length === 0 ? (
+            <div className="text-center py-16 flex flex-col items-center justify-center opacity-50">
+              <FileText className="w-12 h-12 text-slate-400 mb-3" />
+              <p className="text-slate-500 text-sm">Tidak ada data pengunjung</p>
+            </div>
+          ) : (
+            filteredVisitors.map((visitor) => (
+              <div 
+                key={visitor.id} 
+                className={`bg-white p-4 rounded-2xl shadow-sm border transition-all ${
+                  visitor.status === 'Masih Berkunjung' ? 'border-l-4 border-l-blue-500' : 'border-slate-200 opacity-75'
+                }`}
+              >
+                <div className="flex justify-between items-start mb-3">
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-lg leading-tight">{visitor.name}</h3>
+                    <span className="inline-block mt-1 px-2 py-0.5 bg-slate-100 text-slate-600 text-xs font-bold rounded-md">
+                      ID: {visitor.badgeNumber}
+                    </span>
+                  </div>
+                  {visitor.status === 'Masih Berkunjung' ? (
+                    <span className="px-2 py-1 bg-blue-50 text-blue-600 text-[10px] font-bold rounded-lg uppercase tracking-wider">
+                      Aktif
+                    </span>
+                  ) : (
+                    <span className="px-2 py-1 bg-slate-100 text-slate-500 text-[10px] font-bold rounded-lg uppercase tracking-wider">
+                      Selesai
+                    </span>
+                  )}
+                </div>
+                
+                <div className="space-y-1.5 mb-4">
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <Clock className="w-3.5 h-3.5 text-blue-500" /> 
+                    <span>Masuk: <span className="font-medium">{visitor.checkInTime}</span></span>
+                  </div>
+                  {visitor.checkOutTime && (
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <LogOut className="w-3.5 h-3.5 text-green-500" /> 
+                      <span>Keluar: <span className="font-medium text-green-600">{visitor.checkOutTime}</span></span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2">
+                  {visitor.status === 'Masih Berkunjung' && (
+                    <button
+                      onClick={() => handleCheckOut(visitor.id)}
+                      className="flex-1 bg-green-500 hover:bg-green-600 text-white py-2.5 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle className="w-4 h-4" /> Check-Out
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleDelete(visitor.id)}
+                    className="p-2.5 bg-red-50 text-red-500 hover:bg-red-100 transition-colors rounded-xl"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Floating Action Button (FAB) */}
+        <button
+          onClick={() => setIsFormOpen(true)}
+          className="absolute bottom-6 right-6 bg-blue-600 text-white w-14 h-14 rounded-full shadow-xl hover:bg-blue-700 hover:scale-105 transition-all flex items-center justify-center z-20"
+        >
+          <Plus className="w-7 h-7" />
+        </button>
+
+        {/* Overlay & Bottom Sheet Form (Modal) */}
+        {isFormOpen && (
+          <div className="absolute inset-0 z-50 flex items-end justify-center">
+            {/* Dark Background Overlay */}
+            <div 
+              className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity"
+              onClick={() => setIsFormOpen(false)}
+            ></div>
+            
+            {/* Form Content */}
+            <div className="bg-white w-full rounded-t-3xl p-6 relative z-10 animate-slide-up shadow-2xl">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                  <UserPlus className="w-6 h-6 text-blue-600" />
+                  Pengunjung Baru
+                </h2>
+                <button 
+                  onClick={() => setIsFormOpen(false)}
+                  className="p-2 bg-slate-100 rounded-full text-slate-500 hover:text-slate-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleAddVisitor} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Nama (Opsional)</label>
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none text-base"
+                    placeholder="Masukkan nama..."
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1.5 ml-1">Nomor Bet / ID <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={badgeNumber}
+                    onChange={(e) => setBadgeNumber(e.target.value)}
+                    className="w-full px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none text-base font-medium"
+                    placeholder="Contoh: 001"
+                    required
+                    autoFocus
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full bg-blue-600 text-white font-bold py-4 mt-2 rounded-2xl shadow-lg shadow-blue-200 hover:bg-blue-700 transition-all text-lg"
+                >
+                  Simpan & Check-In
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+      </div>
+      
+      {/* Tambahan animasi CSS untuk slide up modal */}
+      <style dangerouslySetInnerHTML={{__html: `
+        @keyframes slide-up {
+          from { transform: translateY(100%); }
+          to { transform: translateY(0); }
+        }
+        .animate-slide-up {
+          animation: slide-up 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+        .scrollbar-hide::-webkit-scrollbar {
+          display: none;
+        }
+        .scrollbar-hide {
+          -ms-overflow-style: none;
+          scrollbar-width: none;
+        }
+      `}} />
+    </div>
+  );
+};
+
+export default App;
